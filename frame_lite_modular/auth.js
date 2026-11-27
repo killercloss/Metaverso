@@ -19,6 +19,62 @@ db.exec(`CREATE TABLE IF NOT EXISTS votes (
     PRIMARY KEY(event_id,user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_votes_room ON votes(event_id,room_id);`);
+// Votación de carteles independiente de la votación por salas.
+// Identificador estable: sala 1..6 + puesto 1..84.
+db.exec(`CREATE TABLE IF NOT EXISTS posters (
+  room_id INTEGER NOT NULL CHECK(room_id BETWEEN 1 AND 6),
+  slot_index INTEGER NOT NULL CHECK(slot_index BETWEEN 1 AND 84),
+  title TEXT NOT NULL DEFAULT '',
+  image_path TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(room_id,slot_index)
+);
+CREATE TABLE IF NOT EXISTS poster_votes (
+  event_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  room_id INTEGER NOT NULL,
+  slot_index INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(event_id,user_id),
+  FOREIGN KEY(room_id,slot_index) REFERENCES posters(room_id,slot_index)
+);
+CREATE INDEX IF NOT EXISTS idx_poster_votes_slot ON poster_votes(event_id,room_id,slot_index);`);
+const POSTER_EVENT='carteles-principal';
+// Crear los 504 puestos sin sobrescribir configuraciones existentes.
+const seedPoster=db.prepare('INSERT OR IGNORE INTO posters(room_id,slot_index) VALUES(?,?)');
+for(let room=1;room<=6;room++)for(let index=1;index<=84;index++)seedPoster.run(room,index);
+// Cartel de demostración en sala 1, puesto 1. Respeta las configuraciones existentes.
+db.prepare(`UPDATE posters SET title=?,image_path=? WHERE room_id=1 AND slot_index=1 AND title='' AND image_path=''`).run(
+  'Cuidando a los cuidadores: estrategia digital para la salud mental',
+  '/poster-images/cartel_cuidadores_salud_mental.jpg');
+const validSlot=(room,index)=>Number.isInteger(room)&&room>=1&&room<=6&&Number.isInteger(index)&&index>=1&&index<=84;
+function posterCatalog(userId) {
+  const rows=db.prepare(`SELECT p.room_id AS room,p.slot_index AS idx,p.title,p.image_path AS image,
+    (SELECT COUNT(*) FROM poster_votes v WHERE v.event_id=? AND v.room_id=p.room_id AND v.slot_index=p.slot_index) AS votes
+    FROM posters p ORDER BY p.room_id,p.slot_index`).all(POSTER_EVENT);
+  const own=userId?db.prepare('SELECT room_id AS room,slot_index AS idx FROM poster_votes WHERE event_id=? AND user_id=?').get(POSTER_EVENT,userId):null;
+  return {myVote:own||null,posters:rows};
+}
+function configurePoster(room,index,title,image) {
+  if(!validSlot(room,index)) throw new Error('Puesto inválido');
+  if(typeof title!=='string'||title.length>120) throw new Error('Título inválido');
+  if(typeof image!=='string'||(image!==''&&!/^\/poster-images\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(image))) throw new Error('Ruta de imagen inválida');
+  db.prepare(`INSERT INTO posters(room_id,slot_index,title,image_path) VALUES(?,?,?,?)
+    ON CONFLICT(room_id,slot_index) DO UPDATE SET title=excluded.title,image_path=excluded.image_path`).run(room,index,title.trim(),image);
+}
+function castPosterVote(userId,room,index) {
+  if(!validSlot(room,index)) throw new Error('Puesto inválido');
+  const user=getUser(userId);
+  if(!user||!user.enabled) throw new Error('Cuenta inactiva');
+  const poster=db.prepare('SELECT 1 FROM posters WHERE room_id=? AND slot_index=?').get(room,index);
+  if(!poster) throw new Error('Cartel no registrado');
+  // Un voto por usuario y evento. Cambiarlo reemplaza la elección previa.
+  db.prepare(`INSERT INTO poster_votes(event_id,user_id,room_id,slot_index)
+    VALUES(?,?,?,?)
+    ON CONFLICT(event_id,user_id) DO UPDATE SET
+      room_id=excluded.room_id, slot_index=excluded.slot_index,
+      created_at=CURRENT_TIMESTAMP`).run(POSTER_EVENT,userId,room,index);
+  return posterCatalog(userId);
+}
 const ACTIVE_EVENT = 'evento-principal';
 function castVote(userId, roomId)
 {
@@ -117,4 +173,4 @@ function rateLimit(key, limit=10, windowMs=15*60000)
     return true;
 }
 function clearAttempts(key) { db.prepare('DELETE FROM login_attempts WHERE key=?').run(key); }
-module.exports={db,castVote,voteSummary,roles,publicUser,createUser,getUser,byEmail,verifyPassword,createSession,sessionUser,revoke,revokeUser,listUsers,updateUser,updateProfile,changePassword,rateLimit,clearAttempts};
+module.exports={db,posterCatalog,configurePoster,castPosterVote,castVote,voteSummary,roles,publicUser,createUser,getUser,byEmail,verifyPassword,createSession,sessionUser,revoke,revokeUser,listUsers,updateUser,updateProfile,changePassword,rateLimit,clearAttempts};

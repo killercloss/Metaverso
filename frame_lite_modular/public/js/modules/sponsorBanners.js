@@ -8,14 +8,16 @@ export function createSponsorBanners(scene) {
   scene.add(group);
   const canvases = [];
   let elapsed = 0, refreshElapsed = 0, updating = false;
-  const y = 16.05;
+  // Planta baja: justo debajo del entrepiso de cristal (y=8).
+  // Planta alta: justo debajo del techo (y=17).
+  const bannerHeights = [7.05, 16.05];
   const wallSpecs = [
     {x:-9.79, length:145, facing:1},
     {x: 9.79, length:145, facing:-1},
     {x:-65.78,length:145, facing:1},
     {x: 65.78,length:145, facing:-1}
   ];
-  const fallback = ['#0a3970','#075d85','#123b64'];
+  const fallback = ['#0073ff','#0015f4','#ffbd00'];
   function makeCanvas() {
     const canvas=document.createElement('canvas'); canvas.width=4096;canvas.height=256;
     return canvas;
@@ -32,7 +34,7 @@ export function createSponsorBanners(scene) {
   }
   function drawCanvas(canvas,images) {
     const ctx=canvas.getContext('2d');
-    ctx.fillStyle='#092c45';ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#001b68';ctx.fillRect(0,0,canvas.width,canvas.height);
     const slots=images.length || 1, cell=canvas.width/slots;
     for(let i=0;i<slots;i++) {
       const x=i*cell;
@@ -44,12 +46,12 @@ export function createSponsorBanners(scene) {
         const w=img.width*scale,h=img.height*scale;
         ctx.drawImage(img,x+(cell-w)/2,(canvas.height-h)/2,w,h);
       } else {
-        ctx.fillStyle='#dbeafe';ctx.font='bold 58px Arial';ctx.textAlign='center';
+        ctx.fillStyle='#ffffff';ctx.font='bold 58px Arial';ctx.textAlign='center';
         ctx.fillText('METAVERSO UANL',x+cell/2,150);
       }
     }
   }
-  for(const spec of wallSpecs) {
+  for(const y of bannerHeights) for(const spec of wallSpecs) {
     const canvas=makeCanvas();
     const texture=new THREE.CanvasTexture(canvas);
     texture.colorSpace=THREE.SRGBColorSpace;

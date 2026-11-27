@@ -1,0 +1,25 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'metaverso-posters-'));
+process.env.DATA_DIR=dir;
+const auth=require('../auth');
+test('504 carteles, imagen configurable y voto transferible por cuenta',()=>{
+  const user=auth.createUser('Visitante','visitante@example.test','password1234');
+  assert.equal(auth.posterCatalog(user.id).posters.length,504);
+  auth.configurePoster(2,38,'Investigación','/poster-images/investigacion.webp');
+  const poster=auth.posterCatalog(user.id).posters.find(p=>p.room===2&&p.idx===38);
+  assert.equal(poster.image,'/poster-images/investigacion.webp');
+  auth.castPosterVote(user.id,2,38);
+  assert.equal(auth.posterCatalog(user.id).myVote.room,2);
+  assert.equal(auth.posterCatalog(user.id).myVote.idx,38);
+  auth.castPosterVote(user.id,2,39);
+  assert.equal(auth.posterCatalog(user.id).myVote.idx,39);
+  assert.equal(auth.posterCatalog(user.id).posters.find(p=>p.room===2&&p.idx===38).votes,0);
+  assert.equal(auth.posterCatalog(user.id).posters.find(p=>p.room===2&&p.idx===39).votes,1);
+  assert.throws(()=>auth.configurePoster(2,38,'bad','https://other.example/x.png'));
+});
+test.after(()=>{auth.db.close();fs.rmSync(dir,{recursive:true,force:true});});

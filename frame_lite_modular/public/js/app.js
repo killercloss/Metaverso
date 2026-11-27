@@ -79,8 +79,8 @@ window.FrameLiteModules =
     let hasEnteredWorld = false;
     const scene = new THREE.Scene();
 
-    scene.background = new THREE.Color(0x20242b);
-    scene.fog = new THREE.Fog(0x20242b,90,310);
+    scene.background = new THREE.Color(0xdceaf7);
+    scene.fog = new THREE.Fog(0xdceaf7,90,310);
     const camera = new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.1,500);
     camera.position.set(0,1.7,5);
     const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -126,6 +126,7 @@ window.FrameLiteModules =
         currentAccount = user;
         document.getElementById('accountInfo').textContent = `${user.name} · ${user.role}`;
         document.getElementById('adminLink').hidden = user.role !== 'administrador';
+        refreshPosters();
     }
     async function authRequest(url, options={})
     {
@@ -414,7 +415,7 @@ window.FrameLiteModules =
     sun.castShadow = true;
     scene.add(sun);
 
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(500,500),new THREE.MeshStandardMaterial({color:0x6b7480,roughness:.95}));
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(500,500),new THREE.MeshStandardMaterial({color:0xcbd9e6,roughness:.95}));
     floor.rotation.x = -Math.PI/2;
     // Terreno exterior bajo la losa: evita z-fighting con el piso interior.
     floor.position.y = -0.35;
@@ -425,6 +426,111 @@ window.FrameLiteModules =
     const conferenceLayout = createConferenceLayout(scene);
     const sponsorBanners = createSponsorBanners(scene);
     placeExhibitionModels(scene);
+    // Carteles: cada usuario dispone de un único voto, independiente de las salas.
+    // Se colorea en dorado el botón del cartel elegido; el resto permanece azul.
+    const posterTextureLoader=new THREE.TextureLoader();
+    const posterTextureCache=new Map();
+    let myPosterVote=null;
+    const posterCatalogCache=new Map();
+    const posterKey=(room,index)=>`${room}-${index}`;
+    async function refreshPosters(){
+        if(!currentAccount) return;
+        try {
+            const response=await fetch('/api/posters',{credentials:'same-origin',cache:'no-store'});
+            if(!response.ok) return;
+            const data=await response.json();
+            myPosterVote=data.myVote;
+            const catalog=new Map(data.posters.map(p=>[posterKey(p.room,p.idx),p]));
+            posterCatalogCache.clear();
+            for(const [key,value] of catalog) posterCatalogCache.set(key,value);
+            for(const board of conferenceLayout.posterSlots){
+                const {room,index}=board.userData.posterSlot;
+                const item=catalog.get(posterKey(room,index));
+                const button=board.userData.voteButton;
+                const chosen=myPosterVote?.room===room&&myPosterVote?.idx===index;
+                button.material.color.setHex(chosen?0xffbd00:0x0073ff);
+                button.visible=true;
+                const face=board.userData.imageFace;
+                const url=item?.image||'';
+                if(face.userData.imageUrl!==url){
+                    face.userData.imageUrl=url;
+                    face.material.map=null;
+                    face.material.color.setHex(0xffffff);
+                    if(url){
+                        if(!posterTextureCache.has(url))posterTextureCache.set(url,posterTextureLoader.load(url));
+                        face.material.map=posterTextureCache.get(url);
+                    }
+                    face.material.needsUpdate=true;
+                }
+            }
+        } catch(error){console.warn('Catálogo de carteles:',error);}
+    }
+    async function submitPosterVote(room,index){
+        if(myPosterVote?.room===room&&myPosterVote?.idx===index){
+            return; // Ya está seleccionado.
+        }
+        const previous=myPosterVote?` (se reemplazará tu voto por sala ${myPosterVote.room}, cartel ${myPosterVote.idx})`:'';
+        if(!confirm(`¿Votar por sala ${room}, cartel ${index}?${previous}`))return;
+        try {
+            const response=await fetch('/api/posters/vote',{
+                method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({room,index})
+            });
+            const data=await response.json();
+            if(!response.ok)throw new Error(data.error||'No se pudo registrar el voto');
+            await refreshPosters();
+        } catch(error){alert(error.message);}
+    }
+    socket.on('posterVotesUpdated',refreshPosters);
+    socket.on('posterCatalogUpdated',refreshPosters);
+    const posterVoteRaycaster=new THREE.Raycaster();
+    // Visor HTML a pantalla completa: mantiene la resolución del cartel original.
+    const posterOverlay=document.createElement('div');
+    Object.assign(posterOverlay.style,{
+        position:'fixed',inset:'0',zIndex:'99999',background:'rgba(0,0,0,.96)',
+        display:'none',alignItems:'center',justifyContent:'center',padding:'24px',boxSizing:'border-box'
+    });
+    posterOverlay.setAttribute('role','dialog');
+    posterOverlay.setAttribute('aria-label','Cartel científico ampliado');
+    const posterFullImage=document.createElement('img');
+    Object.assign(posterFullImage.style,{maxWidth:'100%',maxHeight:'100%',objectFit:'contain'});
+    posterFullImage.alt='Cartel científico';
+    const posterClose=document.createElement('button');
+    posterClose.textContent='Cerrar ×';
+    Object.assign(posterClose.style,{position:'absolute',top:'16px',right:'20px',padding:'10px 18px',fontSize:'18px',cursor:'pointer',zIndex:'1'});
+    posterOverlay.append(posterFullImage,posterClose);
+    document.body.append(posterOverlay);
+    function closePosterOverlay(){posterOverlay.style.display='none';posterFullImage.removeAttribute('src');}
+    posterClose.addEventListener('click',closePosterOverlay);
+    posterOverlay.addEventListener('click',event=>{if(event.target===posterOverlay)closePosterOverlay();});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&posterOverlay.style.display!=='none')closePosterOverlay();});
+    function openPoster(room,index){
+        const item=posterCatalogCache.get(posterKey(room,index));
+        if(!item?.image){alert('Este cartel todavía no tiene una imagen asignada.');return;}
+        if(controls.isLocked)controls.unlock();
+        posterFullImage.src=item.image;
+        posterFullImage.alt=item.title||`Cartel ${index} de sala ${room}`;
+        posterOverlay.style.display='flex';
+    }
+    // Raycasting: clic sobre VOTAR cambia el voto; clic sobre la imagen abre el visor.
+    renderer.domElement.addEventListener('click',event=>{
+        if(!hasEnteredWorld||!currentAccount||posterOverlay.style.display!=='none')return;
+        const bounds=renderer.domElement.getBoundingClientRect();
+        const pointer=controls.isLocked?new THREE.Vector2(0,0):
+            new THREE.Vector2((event.clientX-bounds.left)/bounds.width*2-1,
+                -(event.clientY-bounds.top)/bounds.height*2+1);
+        camera.updateMatrixWorld(true);
+        posterVoteRaycaster.setFromCamera(pointer,camera);
+        const buttons=posterVoteRaycaster.intersectObjects(conferenceLayout.posterVoteButtons,false);
+        const images=posterVoteRaycaster.intersectObjects(conferenceLayout.posterImageFaces,false);
+        const buttonHit=buttons[0],imageHit=images[0];
+        const nearest=(!buttonHit||imageHit&&imageHit.distance<buttonHit.distance)?imageHit:buttonHit;
+        if(!nearest||nearest.distance>9)return;
+        event.stopImmediatePropagation();
+        const {room,index}=nearest.object.userData.posterSlot;
+        if(nearest===buttonHit)submitPosterVote(room,index);
+        else openPoster(room,index);
+    },true);
     const voteStatus=document.getElementById('voteStatus');
     const voteChoices=document.getElementById('voteChoices');
     let currentVote=null;

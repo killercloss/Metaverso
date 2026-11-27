@@ -43,6 +43,44 @@ app.post('/api/votes', (req,res) =>
     catch(error) { res.status(400).json({error:error.message}); }
 });
 
+// Catálogo y voto individual por cartel: un voto irrevocable por usuario y evento.
+app.get('/api/posters',(req,res)=>{
+    const user=authRoutes.current(req);
+    if(!user) return res.status(401).json({error:'Debes iniciar sesión'});
+    res.set('Cache-Control','no-store').json(auth.posterCatalog(user.id));
+});
+function sameOrigin(req){
+    const origin=req.get('origin');
+    if(!origin) return true;
+    try { const u=new URL(origin); return u.host===req.get('host') && (u.protocol==='https:'||u.protocol==='http:'); }
+    catch { return false; }
+}
+app.post('/api/posters/vote',(req,res)=>{
+    const user=authRoutes.current(req);
+    if(!user) return res.status(401).json({error:'Debes iniciar sesión'});
+    if(!sameOrigin(req)) return res.status(403).json({error:'Origen no autorizado'});
+    try {
+        const result=auth.castPosterVote(user.id,req.body?.room,req.body?.index);
+        io.emit('posterVotesUpdated');
+        res.json(result);
+    } catch(error) { res.status(400).json({error:error.message}); }
+});
+app.post('/api/posters/config',(req,res)=>{
+    const user=authRoutes.current(req);
+    if(!user||user.role!=='administrador') return res.status(403).json({error:'Solo administradores'});
+    if(!sameOrigin(req)) return res.status(403).json({error:'Origen no autorizado'});
+    try {
+        const {room,index,title,image}=req.body||{};
+        if(image) {
+            if(typeof image!=='string'||!/^\/poster-images\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/.test(image)) return res.status(400).json({error:'Ruta inválida'});
+            if(!fs.existsSync(path.join(__dirname,'public',image.slice(1)))) return res.status(400).json({error:'La imagen no existe en public/poster-images'});
+        }
+        auth.configurePoster(room,index,title,image);
+        io.emit('posterCatalogUpdated');
+        res.json({ok:true});
+    } catch(error) { res.status(400).json({error:error.message}); }
+});
+
 app.get(['/metaverso', '/metaverso/'], (req,res) =>
 {
     res.sendFile(path.join(__dirname,'private','metaverse.html'));
@@ -474,6 +512,7 @@ const PORT =
 
 server.listen(
     PORT,
+    process.env.HOST || "127.0.0.1",
     () => {
 
         console.log(
