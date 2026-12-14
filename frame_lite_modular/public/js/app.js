@@ -138,7 +138,6 @@ window.FrameLiteModules =
     function beginWorld(user)
     {
         applyAccount(user);
-        refreshVotes();
         if(!socket.connected) socket.connect();
         if(!hasEnteredWorld)
         {
@@ -180,7 +179,6 @@ window.FrameLiteModules =
     {
         // Una sesión existente permite volver a entrar sin contraseña.
         applyAccount(user);
-        refreshVotes();
         document.getElementById('enterWorld').textContent = 'Continuar al mundo';
         loginForm.addEventListener('submit',()=>{}, {once:true});
         const continueButton = document.createElement('button');
@@ -484,33 +482,56 @@ window.FrameLiteModules =
     socket.on('posterVotesUpdated',refreshPosters);
     socket.on('posterCatalogUpdated',refreshPosters);
     const posterVoteRaycaster=new THREE.Raycaster();
-    // Visor HTML a pantalla completa: mantiene la resolución del cartel original.
+    // Visor de cartel: ficha del ponente e imagen original.
     const posterOverlay=document.createElement('div');
-    Object.assign(posterOverlay.style,{
-        position:'fixed',inset:'0',zIndex:'99999',background:'rgba(0,0,0,.96)',
-        display:'none',alignItems:'center',justifyContent:'center',padding:'24px',boxSizing:'border-box'
-    });
+    posterOverlay.id='posterOverlay';
+    posterOverlay.style.display='none';
     posterOverlay.setAttribute('role','dialog');
-    posterOverlay.setAttribute('aria-label','Cartel científico ampliado');
+    posterOverlay.setAttribute('aria-modal','true');
+    posterOverlay.setAttribute('aria-labelledby','posterDetailTitle');
+    const posterDetail=document.createElement('section');
+    posterDetail.className='poster-detail';
+    posterDetail.innerHTML=`<div class="poster-kicker">METAVERSO UANL · CARTEL CIENTÍFICO</div>
+        <span class="poster-field">Título</span><h1 id="posterDetailTitle"></h1>
+        <dl><dt>Nombre del ponente</dt><dd id="posterName"></dd><dt>Área</dt><dd id="posterArea"></dd><dt>Institución</dt><dd id="posterInstitution"></dd><dt>Sala</dt><dd id="posterRoom"></dd></dl>
+        <h2>Descripción / resumen</h2><p id="posterSummary"></p>`;
+    const posterDetailTitle=posterDetail.querySelector('#posterDetailTitle');
     const posterFullImage=document.createElement('img');
-    Object.assign(posterFullImage.style,{maxWidth:'100%',maxHeight:'100%',objectFit:'contain'});
     posterFullImage.alt='Cartel científico';
+    const posterImagePane=document.createElement('div');
+    posterImagePane.className='poster-image-pane';
+    posterImagePane.append(posterFullImage);
     const posterClose=document.createElement('button');
+    posterClose.type='button';
+    posterClose.className='poster-close';
     posterClose.textContent='Cerrar ×';
-    Object.assign(posterClose.style,{position:'absolute',top:'16px',right:'20px',padding:'10px 18px',fontSize:'18px',cursor:'pointer',zIndex:'1'});
-    posterOverlay.append(posterFullImage,posterClose);
+    const posterDialog=document.createElement('div');
+    posterDialog.className='poster-dialog';
+    posterDialog.append(posterDetail,posterImagePane,posterClose);
+    posterOverlay.append(posterDialog);
     document.body.append(posterOverlay);
     function closePosterOverlay(){posterOverlay.style.display='none';posterFullImage.removeAttribute('src');}
     posterClose.addEventListener('click',closePosterOverlay);
     posterOverlay.addEventListener('click',event=>{if(event.target===posterOverlay)closePosterOverlay();});
-    document.addEventListener('keydown',event=>{if(event.key==='Escape'&&posterOverlay.style.display!=='none')closePosterOverlay();});
+    posterOverlay.addEventListener('keydown',event=>{
+        if(event.key==='Escape'){event.preventDefault();closePosterOverlay();}
+        if(event.key==='Tab'){event.preventDefault();posterClose.focus();}
+        event.stopPropagation();
+    });
     function openPoster(room,index){
         const item=posterCatalogCache.get(posterKey(room,index));
         if(!item?.image){alert('Este cartel todavía no tiene una imagen asignada.');return;}
         if(controls.isLocked)controls.unlock();
+        posterDetailTitle.textContent=item.title||'Innovación y desarrollo científico: un estudio exploratorio';
+        posterDetail.querySelector('#posterName').textContent=[item.first_names,item.paternal,item.maternal].filter(Boolean).join(' ')||'Sin registrar';
+        posterDetail.querySelector('#posterArea').textContent=item.area||'Sin registrar';
+        posterDetail.querySelector('#posterInstitution').textContent=item.institution||'Sin registrar';
+        posterDetail.querySelector('#posterRoom').textContent=String(room+(index>42?6:0))+' · Lugar '+((index-1)%42+1);
+        posterDetail.querySelector('#posterSummary').textContent=item.summary||'Sin resumen registrado';
         posterFullImage.src=item.image;
         posterFullImage.alt=item.title||`Cartel ${index} de sala ${room}`;
         posterOverlay.style.display='flex';
+        posterClose.focus();
     }
     // Raycasting: clic sobre VOTAR cambia el voto; clic sobre la imagen abre el visor.
     renderer.domElement.addEventListener('click',event=>{
@@ -531,50 +552,20 @@ window.FrameLiteModules =
         if(nearest===buttonHit)submitPosterVote(room,index);
         else openPoster(room,index);
     },true);
-    const voteStatus=document.getElementById('voteStatus');
-    const voteChoices=document.getElementById('voteChoices');
-    let currentVote=null;
-    async function refreshVotes()
-    {
-        if(!currentAccount) return;
-        try
-        {
-            const response=await fetch('/api/votes',{credentials:'same-origin'});
-            if(!response.ok) throw new Error('No se pudieron consultar los votos');
-            const data=await response.json();
-            currentVote=data.myVote;
-            voteChoices.replaceChildren();
-            for(const room of data.rooms)
-            {
-                const button=document.createElement('button');
-                button.type='button';
-                button.textContent=`${room.name}${room.room===currentVote?' ✓':''} (${room.total})`;
-                button.title=`Oyentes: ${room.oyentes} · Jueces: ${room.jueces} · Total: ${room.total}`;
-                button.addEventListener('click',()=>submitVote(room.room));
-                voteChoices.appendChild(button);
-            }
-            voteStatus.textContent=currentVote ? `Tu voto: Sala ${currentVote}` : 'Aún no has votado';
-        }
-        catch(error) { voteStatus.textContent=error.message; }
-    }
+    // La votación de salas permanece disponible mediante sus botones 3D.
     async function submitVote(room)
     {
         if(!currentAccount) return;
-        voteStatus.textContent=`Registrando voto por Sala ${room}...`;
-        try
-        {
-            const response=await fetch('/api/votes',
-            {
+        try {
+            const response=await fetch('/api/votes',{
                 method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
                 body:JSON.stringify({room})
             });
             const data=await response.json();
             if(!response.ok) throw new Error(data.error||'No se pudo registrar el voto');
-            await refreshVotes();
-        }
-        catch(error) { voteStatus.textContent=error.message; }
+            alert(`Tu voto por la Sala ${room} se registró correctamente.`);
+        } catch(error) { alert(error.message); }
     }
-    socket.on('votesUpdated',()=>refreshVotes());
     const voteRaycaster=new THREE.Raycaster();
     renderer.domElement.addEventListener('click',event=>
     {
@@ -2965,13 +2956,13 @@ function loop(){requestAnimationFrame(loop);
     let forward = 0;
     let right = 0;
 
-    if(controls.isLocked && !imageViewerOpen)
+    if(controls.isLocked && !imageViewerOpen && posterOverlay.style.display==='none')
     {
         forward += (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
         right += (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
     }
 
-    if(isTouchDevice && hasEnteredWorld && !imageViewerOpen)
+    if(isTouchDevice && hasEnteredWorld && !imageViewerOpen && posterOverlay.style.display==='none')
     {
         const deadZone = 0.08;
         const moveX = Math.abs(joystickX) > deadZone ? joystickX : 0;

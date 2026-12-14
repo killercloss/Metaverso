@@ -7,13 +7,40 @@ const auth = require('./auth');
 const authRoutes = require('./auth-routes');
 
 const app = express();
+app.set('trust proxy','loopback');
 const server = http.createServer(app);
 
 const io = new Server(server);
 app.set('io', io);
 app.disable('x-powered-by');
+const uploadDir=path.join(process.env.DATA_DIR||path.join(__dirname,'data'),'poster-uploads');
+fs.mkdirSync(uploadDir,{recursive:true,mode:0o700});
+function presenterGuard(req,res,next){const user=authRoutes.current(req);if(!user)return res.status(401).json({error:'Debes iniciar sesión'});if(user.role!=='ponente')return res.status(403).json({error:'Acceso reservado a ponentes'});if(!sameOrigin(req))return res.status(403).json({error:'Origen no autorizado'});req.presenter=user;next();}
+app.get('/registro-cartel',(req,res)=>{const u=authRoutes.current(req);res.set('Cache-Control','no-store');if(!u)return res.redirect('/');if(u.role!=='ponente')return res.status(403).send('Registro exclusivo para ponentes. <a href="/">Volver</a>');res.sendFile(path.join(__dirname,'private','poster-register.html'));});
+app.get('/api/posters/areas',presenterGuard,(req,res)=>res.set('Cache-Control','no-store').json(auth.areas().filter(a=>a.enabled)));
+app.get('/api/posters/availability',presenterGuard,(req,res)=>res.set('Cache-Control','no-store').json(auth.roomAvailability()));
+app.post('/api/posters/register',presenterGuard,express.json({limit:'14mb'}),(req,res)=>{
+  let file;
+  try {
+    const {room,image,...data}=req.body||{};
+    if(typeof image!=='string'||image.length>14000000)throw new Error('Imagen demasiado grande');
+    const bytes=Buffer.from(image,'base64');
+    if(bytes.length>10*1024*1024||bytes.length<16)throw new Error('Imagen inválida o superior a 10 MB');
+    const ext=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'png':bytes[0]===255&&bytes[1]===216&&bytes[2]===255?'jpg':bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'?'webp':null;
+    if(!ext)throw new Error('Usa PNG, JPEG o WebP');
+    const name=require('crypto').randomBytes(16).toString('hex')+'.'+ext;
+    file=path.join(uploadDir,name);fs.writeFileSync(file,bytes,{flag:'wx',mode:0o600});
+    const result=auth.registerPoster(req.presenter.id,room,data,'/poster-uploads/'+name);
+    file=null;io.emit('posterCatalogUpdated');res.status(201).json(result);
+  }catch(e){if(file)try{fs.unlinkSync(file);}catch{}res.status(400).json({error:e.message});}
+});
+app.use('/poster-uploads',(req,res,next)=>{if(!authRoutes.current(req))return res.sendStatus(401);res.set('X-Content-Type-Options','nosniff');next();},express.static(uploadDir,{index:false,dotfiles:'deny'}));
 app.use(express.json({limit:'12kb'}));
 app.use('/api/auth', authRoutes.router);
+function adminGuard(req,res,next){const u=authRoutes.current(req);res.set('Cache-Control','no-store');if(!u)return res.sendStatus(401);if(u.role!=='administrador')return res.sendStatus(403);if(!sameOrigin(req))return res.sendStatus(403);next();}
+app.get('/api/admin/dashboard',adminGuard,(req,res)=>{const data=auth.dashboard();const connected=[...new Set([...io.sockets.sockets.values()].map(s=>s.data.userId))];res.json({...data,connected,connections:io.sockets.sockets.size,updatedAt:new Date().toISOString()});});
+app.post('/api/admin/areas',adminGuard,(req,res)=>{try{res.json(auth.saveArea(req.body.id,req.body.name,req.body.enabled));}catch(e){res.status(400).json({error:e.message});}});
+
 app.get('/api/votes', (req,res) =>
 {
     const user=authRoutes.current(req);
@@ -52,7 +79,7 @@ app.get('/api/posters',(req,res)=>{
 function sameOrigin(req){
     const origin=req.get('origin');
     if(!origin) return true;
-    try { const u=new URL(origin); return u.host===req.get('host') && (u.protocol==='https:'||u.protocol==='http:'); }
+    try { const u=new URL(origin); return u.host===req.get('host') && (u.protocol===(req.secure?'https:':'http:')); }
     catch { return false; }
 }
 app.post('/api/posters/vote',(req,res)=>{

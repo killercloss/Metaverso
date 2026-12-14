@@ -337,3 +337,34 @@
 #adminLink { display:block; color:#8ac6ff; margin:8px 0; }
 #adminLink[hidden], #signupName[hidden], #signupColor[hidden] { display:none !important; }
 #logoutButton { padding:7px; margin:6px 0; cursor:pointer; }
+
+/* Ficha de cartel científico */
+#posterOverlay {
+    position:fixed; inset:0; z-index:99999; background:rgba(5,12,25,.94);
+    align-items:center; justify-content:center; padding:24px;
+}
+.poster-dialog {
+    position:relative; display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr);
+    width:min(1440px,100%); height:min(900px,100%); min-height:0;
+    border:1px solid #385078; border-radius:16px; overflow:hidden; background:#101e36;
+    color:#f4f7fc;
+}
+.poster-detail { padding:clamp(20px,4vw,56px); overflow:auto; border-top:5px solid #d4a017; }
+.poster-kicker { color:#e7bd53; font-size:12px; font-weight:bold; letter-spacing:1.5px; }
+.poster-demo { font-size:13px; color:#b7c6dd; margin:12px 0 32px; }
+.poster-field,.poster-detail dt { color:#b7c6dd; font-size:12px; text-transform:uppercase; letter-spacing:1px; }
+.poster-detail h1 { font-size:clamp(22px,3vw,38px); line-height:1.15; margin:8px 0 28px; overflow-wrap:anywhere; }
+.poster-detail dd { margin:8px 0 22px; font-size:18px; }
+.poster-detail h2 { font-size:19px; border-top:1px solid #385078; padding-top:22px; }
+.poster-detail p:not(.poster-demo) { line-height:1.7; color:#d8e1ef; }
+.poster-image-pane { min-width:0; min-height:0; padding:64px 24px 24px; display:flex; align-items:center; justify-content:center; background:#080e1a; }
+.poster-image-pane img { display:block; width:100%; height:100%; object-fit:contain; }
+.poster-close { position:absolute; top:14px; right:16px; padding:10px 18px; border:1px solid #667b9d; border-radius:8px; background:#172c4e; color:white; cursor:pointer; font-size:15px; }
+.poster-close:focus-visible { outline:2px solid #e7bd53; outline-offset:3px; }
+@media(max-width:700px) {
+    #posterOverlay { padding:10px; }
+    .poster-dialog { display:flex; flex-direction:column; overflow:auto; padding-top:52px; }
+    .poster-detail { overflow:visible; flex:none; padding:20px; }
+    .poster-image-pane { flex:none; height:65vh; padding:12px; }
+    .poster-close { top:8px; right:10px; }
+}

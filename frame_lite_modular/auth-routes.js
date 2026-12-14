@@ -15,7 +15,7 @@ function cookies(req)
 }
 function token(req) { return cookies(req)[COOKIE]; }
 function current(req) { return auth.sessionUser(token(req)); }
-function secure(req) { return req.secure || (process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-proto'] === 'https'); }
+function secure(req) { return req.secure; }
 function cookieOptions(req) { return { httpOnly:true, sameSite:'strict', secure:secure(req), path:'/', maxAge:7*86400000 }; }
 function issue(req,res,user)
 {

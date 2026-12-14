@@ -132,7 +132,7 @@ export function createConferenceLayout(scene) {
       for(const s of [-1,1])block(inner,y+4,z+s*(door/2+flank/2),.24,8,flank,wall,true);
       block(inner,y+6.9,z,.24,2.2,door,wall,true);
       block(inner-side*.15,y+7.75,z,.08,.18,roomD-.1,yellow);
-      label(`SALA ${id}`,inner-side*.20,y+6.15,z,side<0?Math.PI/2:-Math.PI/2);
+      label(`SALA ${id+level*6}`,inner-side*.20,y+6.15,z,side<0?Math.PI/2:-Math.PI/2);
     }
     // 42 carteles por nivel, 84 por sala: 7 filas × 6 puestos.
     for(const level of [0,1])for(let row=0;row<7;row++)for(let col=0;col<6;col++){
