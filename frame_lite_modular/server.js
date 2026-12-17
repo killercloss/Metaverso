@@ -201,8 +201,7 @@ io.on('connection', socket => {
         if(!updated || !player) return;
         player.name=updated.name;
         player.color=updated.avatar_color || '#3da5ff';
-        io.emit('playerLeft',socket.id);
-        io.emit('playerJoined',player);
+        io.emit('playerUpdated',player);
     });
 
     // El chat se retransmite a todos los participantes conectados.
@@ -343,17 +342,11 @@ io.on('connection', socket => {
                 return;
 
 
-            p.x =
-                Number(state.x) || 0;
-
-            p.y =
-                Number(state.y) || 1.7;
-
-            p.z =
-                Number(state.z) || 0;
-
-            p.ry =
-                Number(state.ry) || 0;
+            if (!state || ![state.x,state.y,state.z,state.ry].every(Number.isFinite)) return;
+            p.x=state.x;
+            p.y=state.y;
+            p.z=state.z;
+            p.ry=state.ry;
 
 
             socket.broadcast.emit(
@@ -422,7 +415,9 @@ io.on('connection', socket => {
 
             if (
                 !data ||
-                !data.target
+                typeof data.target!=='string' ||
+                data.target===socket.id ||
+                !Object.hasOwn(players,data.target)
             )
                 return;
 
@@ -433,7 +428,8 @@ io.on('connection', socket => {
                 'webrtc-offer',
                 {
                     from: socket.id,
-                    offer: data.offer
+                    offer: data.offer,
+                    negotiationId: data.negotiationId
                 }
             );
 
@@ -451,7 +447,9 @@ io.on('connection', socket => {
 
             if (
                 !data ||
-                !data.target
+                typeof data.target!=='string' ||
+                data.target===socket.id ||
+                !Object.hasOwn(players,data.target)
             )
                 return;
 
@@ -462,7 +460,8 @@ io.on('connection', socket => {
                 'webrtc-answer',
                 {
                     from: socket.id,
-                    answer: data.answer
+                    answer: data.answer,
+                    negotiationId: data.negotiationId
                 }
             );
 
@@ -480,7 +479,9 @@ io.on('connection', socket => {
 
             if (
                 !data ||
-                !data.target
+                typeof data.target!=='string' ||
+                data.target===socket.id ||
+                !Object.hasOwn(players,data.target)
             )
                 return;
 
@@ -491,7 +492,8 @@ io.on('connection', socket => {
                 'webrtc-ice',
                 {
                     from: socket.id,
-                    candidate: data.candidate
+                    candidate: data.candidate,
+                    negotiationId: data.negotiationId
                 }
             );
 
@@ -499,6 +501,16 @@ io.on('connection', socket => {
     );
 
 
+    // Aviso de recuperación ICE desde el extremo que responde ofertas.
+    const restartRequests=new Map();
+    socket.on('webrtc-restart',data=>{
+        const target=data?.target;
+        if(typeof target!=='string'||target===socket.id||!Object.hasOwn(players,target))return;
+        const now=Date.now();
+        if(now-(restartRequests.get(target)||0)<3000)return;
+        restartRequests.set(target,now);
+        io.to(target).emit('webrtc-restart',{from:socket.id});
+    });
     /* =====================================================
        DESCONEXIÓN
     ===================================================== */

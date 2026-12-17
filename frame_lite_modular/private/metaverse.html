@@ -10,11 +10,12 @@
    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}
   </script>
   <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/world-ui.css">
  </head>
  <body>
-  <div id="app">
+  <div id="app" inert>
   </div>
-  <div id="hud">
+  <div id="hud" inert>
    <div class="panel">
     <b>Metaverso UANL</b>
     <div id="accountInfo"></div>
@@ -45,7 +46,7 @@
     </div>
    </div>
    <div class="help" id="help">
-    WASD: mover · Mouse: mirar · ESC: liberar
+    WASD: mover · Mouse: mirar · Clic: interactuar · ESC: liberar
    </div>
    <div class="cross" id="crosshair">
    </div>
@@ -60,13 +61,13 @@
     </div>
    </div>
   </div>
-   <div id="mobileControls">
+   <div id="mobileControls" inert>
     <div id="joystick">
      <div id="joystickKnob"></div>
     </div>
     <div id="lookArea"></div>
    </div>
-  <div id="enterScreen">
+  <div id="enterScreen" inert>
    <div id="enterPanel">
     <a href="/" style="display:inline-block;margin-bottom:12px;color:#91c7ff">← Volver al inicio</a>
     <h1>
@@ -86,8 +87,20 @@
     </form>
    </div>
   </div>
+  <div id="worldLoading" aria-labelledby="worldLoadingTitle">
+   <div class="world-loading-panel">
+    <div class="world-loading-spinner" aria-hidden="true"></div>
+    <h1 id="worldLoadingTitle">Preparando el metaverso</h1>
+    <p id="worldLoadingMessage" role="status" aria-live="polite">Inicializando el entorno virtual…</p>
+    <div class="world-loading-actions" id="worldLoadingActions" hidden>
+     <button type="button" id="worldLoadingRetry">Reintentar</button>
+     <a href="/">Volver al inicio</a>
+    </div>
+    <noscript>Activa JavaScript para acceder al entorno virtual.</noscript>
+   </div>
+  </div>
   <script src="/socket.io/socket.io.js">
   </script>
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="/js/world-bootstrap.js"></script>
  </body>
 </html>

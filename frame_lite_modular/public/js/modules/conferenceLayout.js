@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import { GALLERY_AUDIO_GEOMETRY } from './audioZones.js';
 
 // Seis salas (tres a cada lado del pasillo CENTRAL), dos plantas de exhibición.
 // Cada sala tiene galerías de carteles en ambos niveles: 84 puestos por sala.
 export function createConferenceLayout(scene) {
   const group = new THREE.Group(); group.name = 'Galería UANL · 6 salas · 2 plantas'; scene.add(group);
   const colliders = [], voteButtons = [], posterSlots = [], posterVoteButtons = [], posterImageFaces = [], rooms = [], ramps = [];
-  const H=8, W=126.4, D=142, corridor=20, roomW=53, roomD=47;
+  const {floorHeight:H,buildingWidth:W,buildingDepth:D,corridorWidth:corridor,roomWidth:roomW,roomDepth:roomD}=GALLERY_AUDIO_GEOMETRY;
   const material=(color,roughness=.78)=>new THREE.MeshStandardMaterial({color,roughness,side:THREE.DoubleSide});
   // Paleta corporativa tomada de los logotipos Luminar y Esencia.
   const wall=material(0x003399), trim=material(0xD4A017,.45),

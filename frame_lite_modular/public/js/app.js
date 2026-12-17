@@ -15,8 +15,10 @@ import { createMultiplayerSystem } from './modules/multiplayer.js';
 import { createKeyboardState, bindResize } from './modules/controls.js';
 import { createConferenceLayout } from './modules/conferenceLayout.js';
 import { createSponsorBanners } from './modules/sponsorBanners.js';
-import { createAudioZones } from './modules/audioZones.js';
+import { createAudioZones, validVoicePosition, describeAudioZone } from './modules/audioZones.js';
+import { createVoicePeers } from './modules/voicePeers.js';
 import { placeExhibitionModels } from './modules/exhibitionModels.js';
+import { worldClickMode, isWorldObjectVisible, selectPosterHit } from './modules/worldInteraction.js';
 
 window.FrameLiteModules =
 {
@@ -94,7 +96,7 @@ window.FrameLiteModules =
         'click',
         () =>
         {
-            if(!isTouchDevice && hasEnteredWorld && !controls.isLocked)
+            if(!isTouchDevice && hasEnteredWorld && !controls.isLocked && !imageViewerOpen && posterOverlay.style.display==='none')
             {
                 controls.lock();
             }
@@ -208,6 +210,7 @@ window.FrameLiteModules =
             }
             else
             {
+                help.textContent = 'Clic en el escenario para capturar el ratón · ESC: liberar';
                 controls.lock();
             }
     }
@@ -218,6 +221,7 @@ window.FrameLiteModules =
         {
             enterScreen.style.display = 'none';
             crosshair.style.display = 'block';
+            help.textContent = 'WASD: mover · Apunta y haz clic para ver carteles o votar · ESC: liberar';
         }
     );
 
@@ -228,6 +232,8 @@ window.FrameLiteModules =
             if(!isTouchDevice)
             {
                 crosshair.style.display = 'none';
+                help.textContent = 'Clic en imagen o botón · Clic en el escenario para volver a capturar el ratón';
+                posterAimHint.hidden = true;
             }
 
             for(const code in keys)
@@ -429,46 +435,77 @@ window.FrameLiteModules =
     const posterTextureLoader=new THREE.TextureLoader();
     const posterTextureCache=new Map();
     let myPosterVote=null;
+    let posterCatalogRequest=0;
+    let posterVotePending=false;
     const posterCatalogCache=new Map();
     const posterKey=(room,index)=>`${room}-${index}`;
+    // Reutilizar las texturas y descartar catálogos asincrónicos desactualizados.
+    function applyPosterCatalog(data){
+        myPosterVote=data.myVote;
+        const catalog=new Map(data.posters.map(p=>[posterKey(p.room,p.idx),p]));
+        posterCatalogCache.clear();
+        for(const [key,value] of catalog) posterCatalogCache.set(key,value);
+        for(const board of conferenceLayout.posterSlots){
+            const {room,index}=board.userData.posterSlot;
+            const item=catalog.get(posterKey(room,index));
+            const button=board.userData.voteButton;
+            const chosen=myPosterVote?.room===room&&myPosterVote?.idx===index;
+            button.material.color.setHex(chosen?0xffbd00:0x0073ff);
+            button.visible=true;
+            const face=board.userData.imageFace;
+            const url=item?.image||'';
+            if(face.userData.imageUrl!==url){
+                face.userData.imageUrl=url;
+                face.material.map=null;
+                face.material.color.setHex(0xffffff);
+                if(url){
+                    if(!posterTextureCache.has(url))posterTextureCache.set(url,posterTextureLoader.load(url));
+                    face.material.map=posterTextureCache.get(url);
+                }
+                face.material.needsUpdate=true;
+            }
+        }
+    }
     async function refreshPosters(){
         if(!currentAccount) return;
+        const request=++posterCatalogRequest;
         try {
             const response=await fetch('/api/posters',{credentials:'same-origin',cache:'no-store'});
             if(!response.ok) return;
             const data=await response.json();
-            myPosterVote=data.myVote;
-            const catalog=new Map(data.posters.map(p=>[posterKey(p.room,p.idx),p]));
-            posterCatalogCache.clear();
-            for(const [key,value] of catalog) posterCatalogCache.set(key,value);
-            for(const board of conferenceLayout.posterSlots){
-                const {room,index}=board.userData.posterSlot;
-                const item=catalog.get(posterKey(room,index));
-                const button=board.userData.voteButton;
-                const chosen=myPosterVote?.room===room&&myPosterVote?.idx===index;
-                button.material.color.setHex(chosen?0xffbd00:0x0073ff);
-                button.visible=true;
-                const face=board.userData.imageFace;
-                const url=item?.image||'';
-                if(face.userData.imageUrl!==url){
-                    face.userData.imageUrl=url;
-                    face.material.map=null;
-                    face.material.color.setHex(0xffffff);
-                    if(url){
-                        if(!posterTextureCache.has(url))posterTextureCache.set(url,posterTextureLoader.load(url));
-                        face.material.map=posterTextureCache.get(url);
-                    }
-                    face.material.needsUpdate=true;
-                }
-            }
+            if(request===posterCatalogRequest) applyPosterCatalog(data);
         } catch(error){console.warn('Catálogo de carteles:',error);}
     }
+
+    const posterAimHint=document.createElement('div');
+    posterAimHint.id='posterAimHint';
+    posterAimHint.hidden=true;
+    document.body.append(posterAimHint);
+    const posterNotice=document.createElement('div');
+    posterNotice.id='posterNotice';
+    posterNotice.setAttribute('role','status');
+    posterNotice.setAttribute('aria-live','polite');
+    posterNotice.hidden=true;
+    document.body.append(posterNotice);
+    let noticeTimer;
+    function showPosterNotice(message,error=false){
+        clearTimeout(noticeTimer);
+        posterNotice.textContent=message;
+        posterNotice.dataset.error=String(error);
+        posterNotice.hidden=false;
+        noticeTimer=setTimeout(()=>{posterNotice.hidden=true;},3800);
+    }
+    function posterLocation(room,index){
+        return `Sala ${room+(index>42?6:0)}, cartel ${(index-1)%42+1}`;
+    }
     async function submitPosterVote(room,index){
+        if(posterVotePending) return;
         if(myPosterVote?.room===room&&myPosterVote?.idx===index){
-            return; // Ya está seleccionado.
+            showPosterNotice('Ya tienes tu voto en este cartel.');
+            return;
         }
-        const previous=myPosterVote?` (se reemplazará tu voto por sala ${myPosterVote.room}, cartel ${myPosterVote.idx})`:'';
-        if(!confirm(`¿Votar por sala ${room}, cartel ${index}?${previous}`))return;
+        posterVotePending=true;
+        const replacing=!!myPosterVote;
         try {
             const response=await fetch('/api/posters/vote',{
                 method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
@@ -476,12 +513,52 @@ window.FrameLiteModules =
             });
             const data=await response.json();
             if(!response.ok)throw new Error(data.error||'No se pudo registrar el voto');
-            await refreshPosters();
-        } catch(error){alert(error.message);}
+            // El servidor devuelve el catálogo persistido; el botón cambia de color sin soltar el mouse.
+            ++posterCatalogRequest;
+            applyPosterCatalog(data);
+            showPosterNotice((replacing?'Voto actualizado: ':'Voto registrado: ')+posterLocation(room,index));
+            refreshPosters();
+        } catch(error){showPosterNotice(error.message||'No se pudo registrar el voto',true);}
+        finally{posterVotePending=false;}
     }
     socket.on('posterVotesUpdated',refreshPosters);
     socket.on('posterCatalogUpdated',refreshPosters);
     const posterVoteRaycaster=new THREE.Raycaster();
+    posterVoteRaycaster.far=9;
+    const posterPointer=new THREE.Vector2();
+    const posterObstruction=new THREE.Vector3();
+    // Identificar el frente real de cada cartel sin cambiar su geometría ni su orientación.
+    const posterBlockers=conferenceLayout.colliders.slice();
+    for(const board of conferenceLayout.posterSlots){
+        const face=board.userData.imageFace,button=board.userData.voteButton;
+        const facing=Math.sign(face.position.z-board.position.z);
+        face.userData.posterFacing=facing;
+        button.userData.posterFacing=facing;
+        posterBlockers.push(new THREE.Box3().setFromObject(board));
+    }
+    function getPosterInteraction(event=null){
+        if(!hasEnteredWorld||!currentAccount) return null;
+        if(controls.isLocked||!event) posterPointer.set(0,0);
+        else {
+            const bounds=renderer.domElement.getBoundingClientRect();
+            posterPointer.set((event.clientX-bounds.left)/bounds.width*2-1,
+                -(event.clientY-bounds.top)/bounds.height*2+1);
+        }
+        camera.updateMatrixWorld(true);
+        posterVoteRaycaster.setFromCamera(posterPointer,camera);
+        const buttons=posterVoteRaycaster.intersectObjects(conferenceLayout.posterVoteButtons,false);
+        const images=posterVoteRaycaster.intersectObjects(conferenceLayout.posterImageFaces,false);
+        const ray=posterVoteRaycaster.ray;
+        const result=selectPosterHit(buttons,images,ray.direction.z,posterVoteRaycaster.far);
+        if(!result) return null;
+        // No seleccionar otro cartel que quede detrás de un muro o panel.
+        const distance=result.hit.distance;
+        for(const box of posterBlockers){
+            if(ray.intersectBox(box,posterObstruction)&&
+                ray.origin.distanceTo(posterObstruction)<distance-.02) return null;
+        }
+        return result;
+    }
     // Visor de cartel: ficha del ponente e imagen original.
     const posterOverlay=document.createElement('div');
     posterOverlay.id='posterOverlay';
@@ -510,17 +587,32 @@ window.FrameLiteModules =
     posterDialog.append(posterDetail,posterImagePane,posterClose);
     posterOverlay.append(posterDialog);
     document.body.append(posterOverlay);
-    function closePosterOverlay(){posterOverlay.style.display='none';posterFullImage.removeAttribute('src');}
+    let resumePointerAfterPoster=false;
+    function closePosterOverlay(event){
+        if(posterOverlay.style.display==='none') return;
+        posterOverlay.style.display='none';
+        posterFullImage.removeAttribute('src');
+        const shouldLock=resumePointerAfterPoster&&!isTouchDevice&&event?.type==='click';
+        resumePointerAfterPoster=false;
+        for(const id of ['app','hud','mobileControls']) document.getElementById(id)?.removeAttribute('inert');
+        if(shouldLock&&!controls.isLocked) controls.lock();
+    }
     posterClose.addEventListener('click',closePosterOverlay);
-    posterOverlay.addEventListener('click',event=>{if(event.target===posterOverlay)closePosterOverlay();});
+    posterOverlay.addEventListener('click',event=>{if(event.target===posterOverlay)closePosterOverlay(event);});
     posterOverlay.addEventListener('keydown',event=>{
-        if(event.key==='Escape'){event.preventDefault();closePosterOverlay();}
+        if(event.key==='Escape'){event.preventDefault();closePosterOverlay(event);}
         if(event.key==='Tab'){event.preventDefault();posterClose.focus();}
         event.stopPropagation();
     });
     function openPoster(room,index){
         const item=posterCatalogCache.get(posterKey(room,index));
-        if(!item?.image){alert('Este cartel todavía no tiene una imagen asignada.');return;}
+        if(!item?.image){showPosterNotice('Este cartel todavía no tiene una imagen asignada.');return;}
+        resumePointerAfterPoster=controls.isLocked;
+        posterAimHint.hidden=true;
+        for(const code in keys) keys[code]=false;
+        resetJoystick();
+        lookPointerId=null;
+        for(const id of ['app','hud','mobileControls']) document.getElementById(id)?.setAttribute('inert','');
         if(controls.isLocked)controls.unlock();
         posterDetailTitle.textContent=item.title||'Innovación y desarrollo científico: un estudio exploratorio';
         posterDetail.querySelector('#posterName').textContent=[item.first_names,item.paternal,item.maternal].filter(Boolean).join(' ')||'Sin registrar';
@@ -533,25 +625,6 @@ window.FrameLiteModules =
         posterOverlay.style.display='flex';
         posterClose.focus();
     }
-    // Raycasting: clic sobre VOTAR cambia el voto; clic sobre la imagen abre el visor.
-    renderer.domElement.addEventListener('click',event=>{
-        if(!hasEnteredWorld||!currentAccount||posterOverlay.style.display!=='none')return;
-        const bounds=renderer.domElement.getBoundingClientRect();
-        const pointer=controls.isLocked?new THREE.Vector2(0,0):
-            new THREE.Vector2((event.clientX-bounds.left)/bounds.width*2-1,
-                -(event.clientY-bounds.top)/bounds.height*2+1);
-        camera.updateMatrixWorld(true);
-        posterVoteRaycaster.setFromCamera(pointer,camera);
-        const buttons=posterVoteRaycaster.intersectObjects(conferenceLayout.posterVoteButtons,false);
-        const images=posterVoteRaycaster.intersectObjects(conferenceLayout.posterImageFaces,false);
-        const buttonHit=buttons[0],imageHit=images[0];
-        const nearest=(!buttonHit||imageHit&&imageHit.distance<buttonHit.distance)?imageHit:buttonHit;
-        if(!nearest||nearest.distance>9)return;
-        event.stopImmediatePropagation();
-        const {room,index}=nearest.object.userData.posterSlot;
-        if(nearest===buttonHit)submitPosterVote(room,index);
-        else openPoster(room,index);
-    },true);
     // La votación de salas permanece disponible mediante sus botones 3D.
     async function submitVote(room)
     {
@@ -567,17 +640,17 @@ window.FrameLiteModules =
         } catch(error) { alert(error.message); }
     }
     const voteRaycaster=new THREE.Raycaster();
-    renderer.domElement.addEventListener('click',event=>
-    {
-        if(!hasEnteredWorld || !currentAccount) return;
+    function getRoomVoteHit(event){
         const bounds=renderer.domElement.getBoundingClientRect();
         const pointer=controls.isLocked ? new THREE.Vector2(0,0) :
             new THREE.Vector2((event.clientX-bounds.left)/bounds.width*2-1,
                 -(event.clientY-bounds.top)/bounds.height*2+1);
+        camera.updateMatrixWorld(true);
         voteRaycaster.setFromCamera(pointer,camera);
-        const hit=voteRaycaster.intersectObjects(conferenceLayout.voteButtons,false)[0];
-        if(hit && hit.distance<=9) submitVote(hit.object.userData.voteRoom);
-    });
+        voteRaycaster.far=9;
+        return voteRaycaster.intersectObjects(conferenceLayout.voteButtons,false)
+            .find(hit=>isWorldObjectVisible(hit.object));
+    }
     /*for(let i = 0;i<18;i++)
         {
             const m = new THREE.Mesh(new THREE.BoxGeometry(1.5,1.5,1.5),new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL((i%6)/12,.35,.62)}));
@@ -1561,34 +1634,34 @@ window.FrameLiteModules =
             false
         );
 
-        return hits.length > 0 ? hits[0].object : null;
+        return hits.find(hit=>isWorldObjectVisible(hit.object))?.object||null;
     }
 
+    let lastFocusCheck=0;
     function updateInteractionFocus()
     {
-        const target = controls.isLocked
-            ? getInteractiveObject()
-            : null;
-
-        if(target === focusedObject)
-        {
-            return;
+        // La comprobación de la mira no necesita repetirse en todos los frames.
+        const canAim=hasEnteredWorld&&controls.isLocked&&posterOverlay.style.display==='none';
+        const now=performance.now();
+        if(canAim&&now-lastFocusCheck<120) return;
+        lastFocusCheck=now;
+        const poster=canAim&&!imageViewerOpen?getPosterInteraction():null;
+        posterAimHint.hidden=!poster;
+        if(poster){
+            const slot=poster.hit.object.userData.posterSlot;
+            posterAimHint.textContent=poster.kind==='vote'
+                ? (myPosterVote?.room===slot.room&&myPosterVote?.idx===slot.index?'Ya has votado por este cartel':'Clic para votar')
+                : 'Clic para ver el cartel';
         }
-
-        if(focusedObject)
-        {
-            focusedObject.material.color.set(0xffffff);
+        const target=canAim&&!poster?getInteractiveObject():null;
+        if(target!==focusedObject){
+            if(focusedObject) focusedObject.material.color.set(0xffffff);
+            focusedObject=target;
+            if(focusedObject) focusedObject.material.color.set(0x89d5ff);
         }
-
-        focusedObject = target;
-
-        if(focusedObject)
-        {
-            focusedObject.material.color.set(0x89d5ff);
-        }
-
-        crosshair.style.borderColor = focusedObject ? '#89d5ff' : '#ffffff';
-        crosshair.style.transform = focusedObject ? 'scale(1.5)' : 'scale(1)';
+        const active=!!(poster||focusedObject);
+        crosshair.style.borderColor=active?'#e7bd53':'#ffffff';
+        crosshair.style.transform=active?'scale(1.5)':'scale(1)';
     }
 
     function sendVideoAction(action)
@@ -1605,36 +1678,47 @@ window.FrameLiteModules =
         });
     }
 
-    document.addEventListener(
-        'click',
-        event =>
-        {
-            if(!hasEnteredWorld)
-            {
-                return;
-            }
-
-            if(!controls.isLocked && event.target !== renderer.domElement)
-            {
-                return;
-            }
-
-            const target = getInteractiveObject(event);
-
-            if(!target)
-            {
-                return;
-            }
-
+    // Un único punto de entrada. PointerLockControls captura document.body, no el canvas.
+    // Con mouse libre se mantienen las coordenadas del clic y los demás controles de interfaz.
+    document.addEventListener('click',event=>{
+        const mode=worldClickMode({
+            entered:hasEnteredWorld&&!!currentAccount,
+            blocked:posterOverlay.style.display!=='none',
+            locked:controls.isLocked,
+            target:event.target,
+            canvas:renderer.domElement,
+            lockElement:document.pointerLockElement,
+            button:event.button
+        });
+        if(!mode) return;
+        function consume(){
             event.preventDefault();
-            event.stopPropagation();
             event.stopImmediatePropagation();
-
-            console.info('Interacción 3D:', target.userData.videoAction);
+        }
+        if(!imageViewerOpen){
+            const poster=getPosterInteraction(event);
+            if(poster){
+                consume();
+                const {room,index}=poster.hit.object.userData.posterSlot;
+                if(poster.kind==='vote') submitPosterVote(room,index);
+                else openPoster(room,index);
+                return;
+            }
+            const roomHit=getRoomVoteHit(event);
+            if(roomHit){
+                consume();
+                submitVote(roomHit.object.userData.voteRoom);
+                return;
+            }
+        }
+        const target=getInteractiveObject(event);
+        if(target){
+            consume();
             target.userData.interact();
-        },
-        true
-    );
+        }
+        // Si no se seleccionó nada y el cursor está libre, el listener del canvas
+        // vuelve a capturar el ratón, igual que en versiones anteriores.
+    },true);
 
     async function applyVideoState(state)
     {
@@ -1749,11 +1833,12 @@ window.FrameLiteModules =
     );
 
     const remote = new Map();
+    const voicePlayers = new Map(); // Posiciones de red, independientes del modelo FBX.
     let myId = null;
 
     function updateCount()
     {
-        countEl.textContent = `Participantes: ${remote.size+1}`
+        countEl.textContent = `Participantes: ${voicePlayers.size+1}`
     }
 
     function label(text)
@@ -1978,7 +2063,7 @@ function createPlayer(p)
 
     g.position.set(
         p.x,
-        0,
+        (Number.isFinite(p.y)?p.y:PLAYER.height)-PLAYER.height,
         p.z
     );
 
@@ -1999,13 +2084,6 @@ function createPlayer(p)
 
     updateCount();
 
-    if(localStream)
-    {
-        createPeer(
-            p.id,
-            true
-        );
-    }
     console.log(
         'Jugador recibido:',
         p
@@ -2044,7 +2122,7 @@ function apply(p)
     g.position.lerp(
         new THREE.Vector3(
             p.x,
-            0,
+            (Number.isFinite(p.y)?p.y:PLAYER.height)-PLAYER.height,
             p.z
         ),
         .55
@@ -2071,66 +2149,73 @@ function apply(p)
 }
 
 
-socket.on(
-    'init',
-    d =>
-    {
-        myId = d.id;
-
-        Object.values(
-            d.players
-        ).forEach(
-            createPlayer
-        );
-
-        updateCount();
+// El audio no espera a que FBX, texturas o avatares terminen de cargar.
+function trackVoicePlayer(p){
+    if(!p?.id||p.id===myId||!validVoicePosition(p))return;
+    const previous=voicePlayers.get(p.id);
+    voicePlayers.set(p.id,{x:p.x,y:p.y,z:p.z,micEnabled:typeof p.micEnabled==='boolean'?p.micEnabled:!!previous?.micEnabled});
+    if(!previous)updateCount();
+    if(localMicEnabled()||voicePlayers.get(p.id).micEnabled)voicePeers.ensure(p.id);
+    // Un movimiento remoto modifica su ganancia incluso con la pestaña en segundo plano.
+    updateAudioVolume(p.id);
+}
+function clearRemotePlayers(){
+    voicePeers.clear();
+    for(const g of remote.values())scene.remove(g);
+    remote.clear();
+    pendingPlayers.clear();
+    voicePlayers.clear();
+    updateCount();
+}
+socket.on('init',d=>{
+    clearRemotePlayers();
+    myId=d.id;
+    for(const p of Object.values(d.players||{})){
+        trackVoicePlayer(p);
+        createPlayer(p);
     }
-);
-
-
-socket.on(
-    'playerJoined',
-    createPlayer
-);
-
-
-socket.on(
-    'playerMoved',
-    apply
-);
-
-
-socket.on(
-    'playerUpdated',
-    apply
-);
-
+    socket.emit('move',{x:camera.position.x,y:camera.position.y,z:camera.position.z,
+        ry:new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ').y});
+    socket.emit('micState',localMicEnabled());
+    updateCount();
+    refreshVoiceStatus();
+});
+socket.on('disconnect',()=>{
+    myId=null;
+    clearRemotePlayers();
+    refreshVoiceStatus();
+});
+socket.on('playerJoined',p=>{trackVoicePlayer(p);createPlayer(p);});
+socket.on('playerMoved',p=>{trackVoicePlayer(p);apply(p);});
+socket.on('playerUpdated',p=>{trackVoicePlayer(p);apply(p);});
+socket.on('playerMicState',data=>{
+    const p=voicePlayers.get(data?.id);
+    if(!p)return;
+    p.micEnabled=!!data.enabled;
+    if(p.micEnabled)voicePeers.retry(data.id);
+    refreshVoiceStatus();
+});
 
     let localStream = null;
     let audioContext = null;
     const audioZones = createAudioZones();
-    let localAudioZone = 'pasillo';
-    const remoteAudioZones = new Map();
+    let localAudioZone = audioZones.zoneAt(camera.position);
     let microphoneAnalyser = null;
     let microphoneSource = null;
     let microphoneData = null;
-
-    const peers = new Map();
+    let micBusy=false;
+    let micError='';
     const remoteAudio = new Map();
-    const pendingIce = new Map();
-
-    const rtcConfig =
-    {
-        iceServers:
-        [
-            {
-                urls: 'stun:stun.l.google.com:19302'
-            },
-            {
-                urls: 'stun:stun1.l.google.com:19302'
-            }
-        ]
-    };
+    function localTrack(){
+        const track=localStream?.getAudioTracks()[0];
+        return track?.readyState==='live'?track:null;
+    }
+    function localMicEnabled(){return !!localTrack()?.enabled;}
+    const voicePeers=createVoicePeers({
+        socket,getMyId:()=>myId,isKnown:id=>voicePlayers.has(id),
+        getTrack:localTrack,rtcConfig:RTC_CONFIG,
+        onStream:setupRemoteAudio,onRemove:removeRemoteAudio,onState:refreshVoiceStatus
+    });
 
     function voiceLog(...args)
     {
@@ -2139,15 +2224,13 @@ socket.on(
 
     function refreshVoiceStatus()
     {
-        const localTrack = localStream?.getAudioTracks()[0];
-        const micText = localTrack?.enabled ? 'Micrófono activo' : 'Micrófono silenciado';
-        const connected = [...peers.values()].filter(
-            pc => pc.connectionState === 'connected'
-        ).length;
-        const receiving = remoteAudio.size;
-
-        voiceStatus.textContent =
-            `${micText} | WebRTC: ${connected} | Audio remoto: ${receiving}`;
+        const micText=micError||(localMicEnabled()?'Micrófono activo':'Micrófono silenciado');
+        let nearby=0;
+        for(const player of voicePlayers.values()){
+            if(player.micEnabled&&audioZones.volumeBetween(camera.position,player,VOICE_DISTANCE)>0)nearby++;
+        }
+        const label=`${micText} | ${describeAudioZone(localAudioZone)} | Cercanos: ${nearby} | WebRTC: ${voicePeers.connectedCount()} | Audio remoto: ${remoteAudio.size}`;
+        if(voiceStatus.textContent!==label)voiceStatus.textContent=label;
     }
 
     async function ensureAudioContext()
@@ -2234,563 +2317,116 @@ socket.on(
         voiceMeterLevel.style.width = `${level}%`;
     }
 
-    function addLocalTracks(pc)
-    {
-        if(!localStream)
-        {
-            return;
-        }
-
-        const existingAudioSender = pc.getSenders().find(
-            sender => sender.track?.kind === 'audio'
-        );
-
-        const track = localStream.getAudioTracks()[0];
-
-        if(!track)
-        {
-            return;
-        }
-
-        if(existingAudioSender)
-        {
-            if(existingAudioSender.track !== track)
-            {
-                existingAudioSender.replaceTrack(track).catch(
-                    error => console.error('[VOICE] replaceTrack:', error)
-                );
-            }
-
-            return;
-        }
-
-        pc.addTrack(track, localStream);
-        voiceLog('Track local añadido al peer.');
+    function tryPlayRemote(entry,force=false){
+        if(entry.playPending||(!force&&!entry.audio.paused))return;
+        const now=performance.now();
+        if(!force&&now-entry.lastPlayAttempt<3000)return;
+        entry.lastPlayAttempt=now;
+        entry.playPending=true;
+        // Llamar play() durante el gesto, antes de cualquier await de AudioContext.
+        Promise.resolve(entry.audio.play()).catch(error=>{
+            voiceLog('Reproducción remota pendiente; interactúa para habilitar audio.',error.name);
+        }).finally(()=>{entry.playPending=false;});
     }
-
-    async function negotiatePeer(peerId, pc)
-    {
-        if(!pc || pc.signalingState !== 'stable')
-        {
-            return;
-        }
-
-        if(pc.userDataMakingOffer)
-        {
-            return;
-        }
-
-        try
-        {
-            pc.userDataMakingOffer = true;
-
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-
-            socket.emit(
-                'webrtc-offer',
-                {
-                    target: peerId,
-                    offer: pc.localDescription
-                }
-            );
-
-            voiceLog('Oferta enviada a', peerId);
-        }
-        catch(error)
-        {
-            console.error('[VOICE] Error creando oferta:', error);
-        }
-        finally
-        {
-            pc.userDataMakingOffer = false;
-        }
-    }
-
-    function createPeer(peerId, initiator = false)
-    {
-        if(!peerId || peerId === myId)
-        {
-            return null;
-        }
-
-        if(peers.has(peerId))
-        {
-            const existing = peers.get(peerId);
-            addLocalTracks(existing);
-
-            if(initiator)
-            {
-                queueMicrotask(
-                    () => negotiatePeer(peerId, existing)
-                );
-            }
-
-            return existing;
-        }
-
-        const pc = new RTCPeerConnection(rtcConfig);
-        pc.userDataMakingOffer = false;
-        pc.userDataIgnoreOffer = false;
-
-        peers.set(peerId, pc);
-        addLocalTracks(pc);
-
-        pc.ontrack =
-            event =>
-            {
-                const stream = event.streams[0];
-
-                voiceLog(
-                    'Track remoto recibido de',
-                    peerId,
-                    event.track.kind,
-                    event.track.readyState
-                );
-
-                if(stream)
-                {
-                    setupRemoteAudio(peerId, stream);
-                }
-            };
-
-        pc.onicecandidate =
-            event =>
-            {
-                if(event.candidate)
-                {
-                    socket.emit(
-                        'webrtc-ice',
-                        {
-                            target: peerId,
-                            candidate: event.candidate
-                        }
-                    );
-                }
-            };
-
-        pc.oniceconnectionstatechange =
-            () =>
-            {
-                voiceLog(
-                    'ICE',
-                    peerId,
-                    pc.iceConnectionState
-                );
-
-                refreshVoiceStatus();
-            };
-
-        pc.onconnectionstatechange =
-            () =>
-            {
-                voiceLog(
-                    'Conexión',
-                    peerId,
-                    pc.connectionState
-                );
-
-                refreshVoiceStatus();
-
-                if(['failed', 'closed'].includes(pc.connectionState))
-                {
-                    closePeer(peerId);
-                }
-            };
-
-        pc.onnegotiationneeded =
-            async () =>
-            {
-                voiceLog('Renegociación necesaria con', peerId);
-                await negotiatePeer(peerId, pc);
-            };
-
-        if(initiator)
-        {
-            queueMicrotask(
-                () => negotiatePeer(peerId, pc)
-            );
-        }
-
-        return pc;
-    }
-
-    async function setupRemoteAudio(peerId, stream)
-    {
-        if(!stream)
-        {
-            return;
-        }
-
-        let entry = remoteAudio.get(peerId);
-
-        if(!entry)
-        {
-            const audio = document.createElement('audio');
-            audio.autoplay = true;
-            audio.playsInline = true;
-            audio.muted = false;
-            audio.style.display = 'none';
-            audio.dataset.peerId = peerId;
-
+    function setupRemoteAudio(peerId,stream){
+        if(!stream||!voicePlayers.has(peerId))return;
+        let entry=remoteAudio.get(peerId);
+        if(!entry){
+            const audio=document.createElement('audio');
+            audio.autoplay=true;
+            audio.playsInline=true;
+            audio.muted=true; // Nunca empezar a reproducir antes de evaluar zona y distancia.
+            audio.style.display='none';
+            audio.dataset.peerId=peerId;
             document.body.appendChild(audio);
-
-            entry =
-            {
-                audio: audio,
-                stream: stream
-            };
-
-            remoteAudio.set(peerId, entry);
+            entry={audio,stream:null,playPending:false,lastPlayAttempt:-Infinity};
+            remoteAudio.set(peerId,entry);
         }
-
-        entry.stream = stream;
-        entry.audio.srcObject = stream;
-
+        if(entry.stream!==stream){
+            entry.stream=stream;
+            entry.audio.srcObject=stream;
+        }
         updateAudioVolume(peerId);
-
-        try
-        {
-            await entry.audio.play();
-            voiceLog('Audio remoto reproduciendo:', peerId);
-        }
-        catch(error)
-        {
-            voiceLog(
-                'Autoplay pendiente para',
-                peerId,
-                '- se reintentará al interactuar.'
-            );
-        }
-
+        tryPlayRemote(entry,true);
         refreshVoiceStatus();
     }
-
-    function updateAudioVolume(peerId)
-    {
-        const entry = remoteAudio.get(peerId);
-        if(!entry) return;
-        const player = remote.get(peerId);
-        if(!player)
-        {
-            entry.audio.volume = 0;
-            return;
-        }
-        const previous = remoteAudioZones.get(peerId) || 'pasillo';
-        const remoteZone = audioZones.zoneAt(player.position, previous);
-        remoteAudioZones.set(peerId, remoteZone);
-        entry.audio.volume = remoteZone === localAudioZone ? 1 : 0;
+    function updateAudioVolume(peerId){
+        const entry=remoteAudio.get(peerId);
+        if(!entry)return;
+        const player=voicePlayers.get(peerId);
+        const volume=audioZones.volumeBetween(camera.position,player,VOICE_DISTANCE);
+        const wasMuted=entry.audio.muted;
+        if(Math.abs(entry.audio.volume-volume)>.005||((volume===0||volume===1)&&entry.audio.volume!==volume))entry.audio.volume=volume;
+        if(wasMuted!==(volume===0))entry.audio.muted=volume===0;
+        if(volume>0&&(wasMuted||entry.audio.paused))tryPlayRemote(entry,wasMuted);
     }
-
-    function updateAllAudioVolumes()
-    {
-        localAudioZone = audioZones.zoneAt(camera.position, localAudioZone);
-        remoteAudio.forEach(
-            (_, id) => updateAudioVolume(id)
-        );
-    }
-
-    async function resumeRemoteAudio()
-    {
-        await ensureAudioContext();
-
-        for(const entry of remoteAudio.values())
-        {
-            try
-            {
-                await entry.audio.play();
-            }
-            catch(error)
-            {
-            }
-        }
-    }
-
-    function closePeer(id)
-    {
-        const pc = peers.get(id);
-
-        if(pc)
-        {
-            try
-            {
-                pc.ontrack = null;
-                pc.onicecandidate = null;
-                pc.onnegotiationneeded = null;
-                pc.close();
-            }
-            catch(error)
-            {
-            }
-
-            peers.delete(id);
-        }
-
-        const entry = remoteAudio.get(id);
-
-        if(entry)
-        {
-            try
-            {
-                entry.audio.pause();
-                entry.audio.srcObject = null;
-                entry.audio.remove();
-            }
-            catch(error)
-            {
-            }
-
-            remoteAudio.delete(id);
-        }
-
-        pendingIce.delete(id);
+    let lastVoiceUpdate=0;
+    function updateAllAudioVolumes(){
+        // No hay necesidad de recalcular audio en cada frame de renderizado.
+        const now=performance.now();
+        if(now-lastVoiceUpdate<80)return;
+        lastVoiceUpdate=now;
+        localAudioZone=audioZones.zoneAt(camera.position);
+        for(const id of remoteAudio.keys())updateAudioVolume(id);
         refreshVoiceStatus();
     }
-
-    enterWorld.addEventListener(
-        'click',
-        () =>
-        {
-            resumeRemoteAudio();
+    function resumeRemoteAudio(){
+        for(const entry of remoteAudio.values())tryPlayRemote(entry,true);
+        ensureAudioContext().catch(error=>voiceLog('AudioContext:',error));
+    }
+    function removeRemoteAudio(id){
+        const entry=remoteAudio.get(id);
+        if(!entry)return;
+        entry.audio.pause();
+        entry.audio.srcObject=null;
+        entry.audio.remove();
+        remoteAudio.delete(id);
+    }
+    enterWorld.addEventListener('click',resumeRemoteAudio);
+    document.addEventListener('pointerdown',resumeRemoteAudio,{passive:true});
+    function announceMicrophone(){
+        const enabled=localMicEnabled();
+        micButton.textContent=enabled?'Desactivar':'Activar';
+        if(socket.connected&&myId)socket.emit('micState',enabled);
+        if(enabled){
+            for(const id of voicePlayers.keys())voicePeers.retry(id);
         }
-    );
-
-    document.addEventListener(
-        'pointerdown',
-        () =>
-        {
-            resumeRemoteAudio();
-        },
-        {
-            passive: true
-        }
-    );
-
-    micButton.onclick =
-        async event =>
-        {
-            event.stopPropagation();
-
-            if(!localStream)
-            {
-                try
-                {
-                    await ensureAudioContext();
-
-                    localStream = await navigator.mediaDevices.getUserMedia(
-                        {
-                            audio:
-                            {
-                                echoCancellation: true,
-                                noiseSuppression: true,
-                                autoGainControl: true
-                            },
-                            video: false
-                        }
-                    );
-
-                    setupMicrophoneMeter();
-
-                    micButton.textContent = 'Desactivar';
-                    socket.emit('micState', true);
-
-                    voiceLog(
-                        'Micrófono obtenido:',
-                        localStream.getAudioTracks()[0]?.label || 'audio'
-                    );
-
-                    for(const id of remote.keys())
-                    {
-                        createPeer(id, true);
-                    }
-
-                    refreshVoiceStatus();
-                }
-                catch(error)
-                {
-                    console.error('[VOICE] getUserMedia:', error);
-                    voiceStatus.textContent = 'No se pudo acceder al micrófono';
-                }
-
-                return;
-            }
-
-            const track = localStream.getAudioTracks()[0];
-
-            if(!track)
-            {
-                return;
-            }
-
-            track.enabled = !track.enabled;
-
-            micButton.textContent =
-                track.enabled ? 'Desactivar' : 'Activar';
-
-            socket.emit('micState', track.enabled);
-
-            if(track.enabled)
-            {
-                for(const id of remote.keys())
-                {
-                    createPeer(id, true);
-                }
-            }
-
+        voicePeers.refreshTrack();
+        refreshVoiceStatus();
+    }
+    micButton.onclick=async event=>{
+        event.stopPropagation();
+        if(micBusy)return;
+        micBusy=true;micButton.disabled=true;micError='';
+        resumeRemoteAudio();
+        try{
+            let track=localTrack();
+            if(!track){
+                if(!navigator.mediaDevices?.getUserMedia)throw new Error('El micrófono requiere HTTPS y un navegador compatible');
+                localStream?.getTracks().forEach(t=>t.stop());
+                localStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+                track=localTrack();
+                if(!track)throw new Error('No se obtuvo una pista de audio');
+                track.addEventListener('ended',()=>{
+                    if(localStream?.getAudioTracks()[0]!==track)return;
+                    localStream=null;
+                    try{microphoneSource?.disconnect();}catch{}
+                    microphoneSource=null;microphoneAnalyser=null;microphoneData=null;
+                    announceMicrophone();
+                },{once:true});
+                // El medidor es accesorio: su fallo no debe cancelar la voz.
+                try{await ensureAudioContext();setupMicrophoneMeter();}catch(error){voiceLog('Medidor:',error);}
+                track.enabled=true;
+            }else track.enabled=!track.enabled;
+            announceMicrophone();
+        }catch(error){
+            console.error('[VOICE] Micrófono:',error);
+            micError=error.message||'No se pudo acceder al micrófono';
             refreshVoiceStatus();
-        };
-
-    // La voz se asigna automáticamente según el salón.
-    voiceModeSelect.disabled = true;
-    voiceModeSelect.title = 'Audio automático por salón y pasillo';
-
-    socket.on(
-        'webrtc-offer',
-        async data =>
-        {
-            try
-            {
-                await ensureAudioContext();
-
-                const pc = createPeer(data.from, false);
-
-                if(!pc)
-                {
-                    return;
-                }
-
-                const offerCollision =
-                    pc.userDataMakingOffer ||
-                    pc.signalingState !== 'stable';
-
-                const polite = myId && data.from
-                    ? String(myId) > String(data.from)
-                    : true;
-
-                if(offerCollision && !polite)
-                {
-                    pc.userDataIgnoreOffer = true;
-                    voiceLog('Oferta simultánea ignorada de', data.from);
-                    return;
-                }
-
-                pc.userDataIgnoreOffer = false;
-
-                if(offerCollision)
-                {
-                    await pc.setLocalDescription(
-                        {
-                            type: 'rollback'
-                        }
-                    );
-                }
-
-                await pc.setRemoteDescription(
-                    new RTCSessionDescription(data.offer)
-                );
-
-                addLocalTracks(pc);
-
-                for(const candidate of pendingIce.get(data.from) || [])
-                {
-                    await pc.addIceCandidate(candidate);
-                }
-
-                pendingIce.delete(data.from);
-
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-
-                socket.emit(
-                    'webrtc-answer',
-                    {
-                        target: data.from,
-                        answer: pc.localDescription
-                    }
-                );
-
-                voiceLog('Respuesta enviada a', data.from);
-            }
-            catch(error)
-            {
-                console.error('[VOICE] Error procesando oferta:', error);
-            }
-        }
-    );
-
-    socket.on(
-        'webrtc-answer',
-        async data =>
-        {
-            const pc = peers.get(data.from);
-
-            if(!pc)
-            {
-                return;
-            }
-
-            try
-            {
-                await pc.setRemoteDescription(
-                    new RTCSessionDescription(data.answer)
-                );
-
-                for(const candidate of pendingIce.get(data.from) || [])
-                {
-                    await pc.addIceCandidate(candidate);
-                }
-
-                pendingIce.delete(data.from);
-
-                voiceLog('Respuesta recibida de', data.from);
-            }
-            catch(error)
-            {
-                console.error('[VOICE] Error procesando respuesta:', error);
-            }
-        }
-    );
-
-    socket.on(
-        'webrtc-ice',
-        async data =>
-        {
-            if(!data.candidate)
-            {
-                return;
-            }
-
-            const pc = peers.get(data.from);
-
-            if(
-                !pc ||
-                !pc.remoteDescription ||
-                !pc.remoteDescription.type
-            )
-            {
-                if(!pendingIce.has(data.from))
-                {
-                    pendingIce.set(data.from, []);
-                }
-
-                pendingIce.get(data.from).push(data.candidate);
-                return;
-            }
-
-            try
-            {
-                await pc.addIceCandidate(data.candidate);
-            }
-            catch(error)
-            {
-                if(!pc.userDataIgnoreOffer)
-                {
-                    console.error('[VOICE] Error ICE:', error);
-                }
-            }
-        }
-    );
-
+        }finally{micBusy=false;micButton.disabled=false;}
+    };
+    voiceModeSelect.disabled=true;
+    voiceModeSelect.title='Proximidad, misma sala o pasillo de la misma planta';
 
 function addChatMessage(data)
 {
@@ -2893,24 +2529,23 @@ socket.on(
 );
 
 
-socket.on('playerLeft',id=>
-    {
-        const g = remote.get(id);
-        if(g)
-            {
-                scene.remove(g);
-                remote.delete(id)
-            }
-            closePeer(id);
-            remoteAudioZones.delete(id);
-            updateCount()
-        });
+socket.on('playerLeft',id=>{
+    if(id===myId)return;
+    voicePeers.close(id);
+    voicePlayers.delete(id);
+    pendingPlayers.delete(id);
+    const g=remote.get(id);
+    if(g){scene.remove(g);remote.delete(id);}
+    updateCount();
+    refreshVoiceStatus();
+});
 const keys = {};
 
 addEventListener(
     'keydown',
     event =>
     {
+        if(!hasEnteredWorld || posterOverlay.style.display!=='none') return;
         if(event.code === 'Enter')
         {
             if(document.activeElement !== chatInput)
@@ -2986,7 +2621,7 @@ function loop(){requestAnimationFrame(loop);
     }
 
     const now = performance.now();
-    if(myId&&now-lastSend>50)
+    if(myId&&socket.connected&&now-lastSend>50)
         {
             lastSend = now;
             const e = new THREE.Euler().setFromQuaternion(camera.quaternion,'YXZ');

@@ -68,7 +68,20 @@ db.exec("CREATE TABLE IF NOT EXISTS areas (id INTEGER PRIMARY KEY, name TEXT NOT
 if(!db.prepare('SELECT 1 FROM areas LIMIT 1').get()) for(const name of ['Ciencias y tecnología','Física','Matemáticas','Inteligencia artificial','Ciencias de la salud','Ciencias sociales',...db.prepare("SELECT DISTINCT area FROM posters WHERE area<>''").all().map(a=>a.area)]) db.prepare('INSERT OR IGNORE INTO areas(name) VALUES(?)').run(name);
 function areas(){return db.prepare('SELECT * FROM areas ORDER BY name').all();}
 function saveArea(id,name,enabled){name=typeof name==='string'?name.trim():'';if(!name||name.length>120||typeof enabled!=='boolean')throw new Error('Área inválida');if(id==null)db.prepare('INSERT INTO areas(name,enabled) VALUES(?,?)').run(name,+enabled);else {if(!Number.isSafeInteger(id)||!db.prepare('SELECT 1 FROM areas WHERE id=?').get(id))throw new Error('Área inexistente');db.prepare('UPDATE areas SET name=?,enabled=? WHERE id=?').run(name,+enabled,id);}return areas();}
-function dashboard(){return {users:listUsers(),areas:areas(),rooms:roomAvailability(),sessions:db.prepare('SELECT count(DISTINCT s.user_id) n FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires_at>? AND u.enabled=1').get(Date.now()).n,posters:db.prepare("SELECT room_id room,slot_index idx,title,area,owner_id FROM posters WHERE title<>'' OR image_path<>'' OR owner_id<>'' ORDER BY room_id,slot_index").all(),votes:voteSummary().rooms,posterVotes:db.prepare('SELECT count(*) n FROM poster_votes WHERE event_id=?').get(POSTER_EVENT).n};}
+function dashboard(){
+  const posters=db.prepare(`SELECT p.room_id AS room,p.slot_index AS idx,p.title,p.area,p.owner_id,
+    (SELECT COUNT(*) FROM poster_votes v
+      WHERE v.event_id=? AND v.room_id=p.room_id AND v.slot_index=p.slot_index) AS votes
+    FROM posters p
+    WHERE p.title<>'' OR p.image_path<>'' OR p.owner_id<>''
+    ORDER BY p.room_id,p.slot_index`).all(POSTER_EVENT);
+  return {
+    users:listUsers(),areas:areas(),rooms:roomAvailability(),
+    sessions:db.prepare('SELECT count(DISTINCT s.user_id) n FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.expires_at>? AND u.enabled=1').get(Date.now()).n,
+    posters,votes:voteSummary().rooms,
+    posterVotes:db.prepare('SELECT count(*) n FROM poster_votes WHERE event_id=?').get(POSTER_EVENT).n
+  };
+}
 const POSTER_EVENT='carteles-principal';
 // Crear los 504 puestos sin sobrescribir configuraciones existentes.
 const seedPoster=db.prepare('INSERT OR IGNORE INTO posters(room_id,slot_index) VALUES(?,?)');
